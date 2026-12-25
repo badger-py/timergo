@@ -28,7 +28,7 @@ impl Default for Settings {
             fg: [255; 3],
             no_pause: false,
             sound: true,
-            h12: None,
+            h12: Some(true),
             seconds: true,
             opacity: 100,
         }
@@ -51,7 +51,6 @@ struct App {
     show_settings: bool,
     until_tab: bool,
     h12: bool,
-    system_h12: bool,
     compact: Option<bool>,
     small_size: Option<egui::Vec2>,
     pm: Option<bool>, // None follows the current time
@@ -164,7 +163,6 @@ impl App {
             }
         };
         self.error = "";
-        self.pm = None;
         let alarm = arm(ctx.clone(), end, self.sound.clone());
         self.timer = Some(Timer {
             end,
@@ -432,33 +430,6 @@ fn theme(bg: Color32, fg: Color32) -> egui::Visuals {
     v
 }
 
-/// System 12h/24h preference: GNOME setting, otherwise the time locale.
-fn uses_12h() -> bool {
-    let run = |cmd: &str, args: &[&str]| {
-        std::process::Command::new(cmd)
-            .args(args)
-            .output()
-            .ok()
-            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-    };
-    {
-        if let Some(v) = run(
-            "gsettings",
-            &["get", "org.gnome.desktop.interface", "clock-format"],
-        ) {
-            if v.contains("12h") {
-                return true;
-            }
-            if v.contains("24h")
-                && std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.contains("GNOME"))
-            {
-                return false;
-            }
-        }
-    }
-    run("locale", &["t_fmt"]).is_some_and(|f| ["%r", "%I", "%l"].iter().any(|k| f.contains(k)))
-}
-
 /// Own title bar, shown on hover.
 fn title_bar(ctx: &Context) {
     use egui::ViewportCommand as Cmd;
@@ -588,7 +559,7 @@ impl eframe::App for App {
         if ctx.input(|i| i.pointer.has_pointer()) {
             title_bar(ctx);
         }
-        self.h12 = self.settings.h12.unwrap_or(self.system_h12);
+        self.h12 = self.settings.h12.unwrap_or(true);
         self.sound.store(self.settings.sound, Relaxed);
         if self.settings.no_pause && self.timer.as_ref().is_some_and(|t| t.paused.is_some()) {
             self.toggle_pause(ctx);
@@ -754,7 +725,6 @@ fn main() -> eframe::Result {
                 .unwrap_or_default();
             Ok(Box::new(App {
                 settings,
-                system_h12: uses_12h(),
                 ..Default::default()
             }))
         }),
