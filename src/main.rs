@@ -1,0 +1,693 @@
+use chrono::{DateTime, Local, NaiveTime, Timelike};
+use eframe::egui::{self, Align2, Color32, Context, FontId, Id};
+use std::sync::{
+    atomic::{AtomicBool, Ordering::Relaxed},
+    Arc,
+};
+use std::{
+    thread,
+    time::{Duration, SystemTime},
+};
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct Settings {
+    bg: [u8; 3],
+    fg: [u8; 3],
+    no_pause: bool,
+    sound: bool,
+    h12: Option<bool>,
+    seconds: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            bg: [0; 3],
+            fg: [255; 3],
+            no_pause: false,
+            sound: true,
+            h12: None,
+            seconds: true,
+        }
+    }
+}
+
+struct Timer {
+    end: SystemTime,
+    paused: Option<Duration>,
+    alarm: Arc<()>, // dropping or replacing this cancels the alarm thread
+    until: bool,
+    seen_done: bool,
+}
+
+#[derive(Default)]
+struct App {
+    settings: Settings,
+    sound: Arc<AtomicBool>,
+    timer: Option<Timer>,
+    show_settings: bool,
+    until_tab: bool,
+    h12: bool,
+    system_h12: bool,
+    compact: Option<bool>,
+    small_size: Option<egui::Vec2>,
+    pm: Option<bool>, // None follows the current time
+    minutes: String,
+    clock: String,
+    error: &'static str,
+}
+
+/// Alarm runs off the UI thread, so it fires even if the window is not being redrawn.
+fn arm(ctx: Context, end: SystemTime, sound: Arc<AtomicBool>) -> Arc<()> {
+    let token = Arc::new(());
+    let alive = Arc::downgrade(&token);
+    thread::spawn(move || {
+        while SystemTime::now() < end {
+            if alive.upgrade().is_none() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        if alive.upgrade().is_none() {
+            return;
+        }
+        ctx.request_repaint();
+        if sound.load(Relaxed) {
+            thread::spawn(beep);
+        }
+        let _ = notify_rust::Notification::new()
+            .summary("timergo")
+            .body("Time is up")
+            .show();
+    });
+    token
+}
+
+fn now_pm() -> bool {
+    Local::now().hour12().0
+}
+
+/// Spot for the main button: as far from the bottom as the titles are from the top.
+fn bottom(ui: &egui::Ui, w: f32, h: f32) -> egui::Rect {
+    let r = ui.max_rect();
+    egui::Rect::from_min_size(
+        egui::pos2(r.center().x - w / 2.0, r.bottom() - 30.0 - h),
+        egui::vec2(w, h),
+    )
+}
+
+fn beep() {
+    use rodio::source::{SineWave, Source};
+    let Ok((_stream, handle)) = rodio::OutputStream::try_default() else {
+        return;
+    };
+    let Ok(sink) = rodio::Sink::try_new(&handle) else {
+        return;
+    };
+    for _ in 0..3 {
+        let tone = SineWave::new(880.0).take_duration(Duration::from_millis(400));
+        sink.append(tone.amplify(0.3).delay(Duration::from_millis(200)));
+    }
+    sink.sleep_until_end();
+}
+
+impl App {
+    fn start(&mut self, ctx: &Context) {
+        let now = Local::now();
+        let end = if self.until_tab {
+            let parsed = if self.h12 {
+                let text = format!(
+                    "{} {}",
+                    self.clock.trim(),
+                    if self.pm.unwrap_or_else(now_pm) {
+                        "PM"
+                    } else {
+                        "AM"
+                    }
+                );
+                NaiveTime::parse_from_str(&text, "%I:%M %p")
+            } else {
+                NaiveTime::parse_from_str(self.clock.trim(), "%H:%M")
+            };
+            let Ok(t) = parsed else {
+                self.error = "Enter time as HH:MM";
+                return;
+            };
+            let mut date = now.date_naive();
+            if date
+                .and_time(t)
+                .and_local_timezone(Local)
+                .earliest()
+                .map_or(true, |d| d <= now)
+            {
+                date = date.succ_opt().unwrap();
+            }
+            let Some(d) = date.and_time(t).and_local_timezone(Local).earliest() else {
+                self.error = "That time does not exist (DST)";
+                return;
+            };
+            SystemTime::from(d)
+        } else {
+            match self.minutes.trim().parse::<u64>() {
+                Ok(m @ 1..=5999) => SystemTime::now() + Duration::from_secs(m * 60),
+                _ => {
+                    self.error = if self.minutes.trim().is_empty() {
+                        "Enter minutes"
+                    } else {
+                        "Enter minutes (1-5999)"
+                    };
+                    return;
+                }
+            }
+        };
+        self.error = "";
+        self.pm = None;
+        let alarm = arm(ctx.clone(), end, self.sound.clone());
+        self.timer = Some(Timer {
+            end,
+            paused: None,
+            alarm,
+            until: self.until_tab,
+            seen_done: false,
+        });
+    }
+
+    fn toggle_pause(&mut self, ctx: &Context) {
+        let Some(t) = &mut self.timer else { return };
+        if let Some(left) = t.paused.take() {
+            t.end = SystemTime::now() + left;
+            t.alarm = arm(ctx.clone(), t.end, self.sound.clone());
+        } else if let Ok(left) = t.end.duration_since(SystemTime::now()) {
+            t.paused = Some(left);
+            t.alarm = Arc::new(());
+        }
+    }
+
+    fn settings_ui(&mut self, ui: &mut egui::Ui) {
+        let h12 = self.h12;
+        let s = &mut self.settings;
+        ui.spacing_mut().item_spacing = egui::vec2(16.0, 6.0);
+        ui.vertical_centered(|ui| ui.label(egui::RichText::new("Settings").size(30.0)));
+        row(ui, "Pausing", |ui| {
+            if tab(ui, "On", !s.no_pause) {
+                s.no_pause = false;
+            }
+            if tab(ui, "Off", s.no_pause) {
+                s.no_pause = true;
+            }
+        });
+        row(ui, "Sound", |ui| {
+            if tab(ui, "On", s.sound) {
+                s.sound = true;
+            }
+            if tab(ui, "Off", !s.sound) {
+                s.sound = false;
+            }
+        });
+        row(ui, "Seconds", |ui| {
+            if tab(ui, "On", s.seconds) {
+                s.seconds = true;
+            }
+            if tab(ui, "Off", !s.seconds) {
+                s.seconds = false;
+            }
+        });
+        row(ui, "Clock", |ui| {
+            if tab(ui, "AM/PM", h12) {
+                s.h12 = Some(true);
+            }
+            if tab(ui, "24h", !h12) {
+                s.h12 = Some(false);
+            }
+        });
+        row(ui, "Colors", |ui| {
+            ui.spacing_mut().interact_size = egui::vec2(44.0, 26.0);
+            for color in [&mut s.bg, &mut s.fg] {
+                // the picker popup needs egui's normal colors, not the two-color theme
+                let themed = ui.ctx().style().visuals.clone();
+                ui.ctx().set_visuals(egui::Visuals::dark());
+                let swatch = ui.color_edit_button_srgb(color);
+                ui.ctx().set_visuals(themed);
+                // outline, so a swatch in the background color stays visible
+                let line = egui::Stroke::new(1.0_f32, ui.visuals().text_color());
+                ui.painter().rect_stroke(swatch.rect, 2.0_f32, line);
+            }
+        });
+        let back = egui::Button::new(egui::RichText::new("Back").size(22.0));
+        if ui.put(bottom(ui, 100.0, 36.0), back).clicked() {
+            self.show_settings = false;
+        }
+    }
+
+    fn start_ui(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(36.0);
+        ui.columns(2, |c| {
+            c[0].vertical_centered(|ui| {
+                if tab(ui, "Duration", !self.until_tab) {
+                    self.until_tab = false;
+                    self.error = "";
+                }
+            });
+            c[1].vertical_centered(|ui| {
+                if tab(ui, "Until", self.until_tab) {
+                    self.until_tab = true;
+                    self.error = "";
+                }
+            });
+        });
+        ui.add_space(28.0);
+        let enter = ui
+            .vertical_centered(|ui| {
+                ui.label(
+                    egui::RichText::new(if self.until_tab { "" } else { "Minutes" }).size(18.0),
+                );
+                let text = if self.until_tab {
+                    &mut self.clock
+                } else {
+                    &mut self.minutes
+                };
+                let size = egui::vec2(ui.available_width(), 58.0);
+                let layout = egui::Layout::left_to_right(egui::Align::Center);
+                let edit = ui
+                    .allocate_ui_with_layout(size, layout, |ui| {
+                        ui.add_space((ui.available_width() - 148.0) / 2.0);
+                        let edit = ui.add(
+                            egui::TextEdit::singleline(text)
+                                .font(FontId::proportional(36.0))
+                                .horizontal_align(egui::Align::Center)
+                                .frame(false)
+                                .desired_width(140.0),
+                        );
+                        let fg = ui.visuals().text_color();
+                        ui.painter().hline(
+                            edit.rect.x_range(),
+                            edit.rect.bottom(),
+                            egui::Stroke::new(2.0_f32, fg),
+                        );
+                        if self.until_tab && text.is_empty() {
+                            ui.painter().text(
+                                edit.rect.center(),
+                                Align2::CENTER_CENTER,
+                                "HH:MM",
+                                FontId::proportional(36.0),
+                                fg.gamma_multiply(0.4),
+                            );
+                        }
+                        if self.until_tab && self.h12 {
+                            let pm = self.pm.unwrap_or_else(now_pm);
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                if tab_sized(ui, "AM", !pm, 18.0) {
+                                    self.pm = Some(false);
+                                }
+                                if tab_sized(ui, "PM", pm, 18.0) {
+                                    self.pm = Some(true);
+                                }
+                            });
+                        }
+                        edit
+                    })
+                    .inner;
+                ui.label(self.error);
+                edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+            })
+            .inner;
+        let button = egui::Button::new(egui::RichText::new("Start").size(24.0));
+        if ui.put(bottom(ui, 150.0, 44.0), button).clicked() || enter {
+            self.start(ui.ctx());
+        }
+    }
+}
+
+fn row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+    ui.columns(2, |c| {
+        c[0].with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+            ui.label(egui::RichText::new(label).size(24.0));
+        });
+        c[1].horizontal(add);
+    });
+}
+
+fn tab(ui: &mut egui::Ui, label: &str, on: bool) -> bool {
+    tab_sized(ui, label, on, 24.0)
+}
+
+fn tab_sized(ui: &mut egui::Ui, label: &str, on: bool, size: f32) -> bool {
+    let fg = ui.visuals().text_color();
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.into(), FontId::proportional(size), fg);
+    let (rect, response) =
+        ui.allocate_exact_size(galley.size() + egui::vec2(2.0, 6.0), egui::Sense::click());
+    ui.painter().galley(rect.min, galley.clone(), fg);
+    if on {
+        // egui has no bold font built in: draw twice, slightly offset
+        ui.painter()
+            .galley(rect.min + egui::vec2(0.8, 0.0), galley, fg);
+        ui.painter().hline(
+            rect.x_range(),
+            rect.bottom() - 2.0,
+            egui::Stroke::new(2.0_f32, fg),
+        );
+    }
+    response.clicked()
+}
+
+/// Everything is drawn with just the two user colors.
+fn theme(bg: Color32, fg: Color32) -> egui::Visuals {
+    let mut v = egui::Visuals::dark();
+    v.override_text_color = Some(fg);
+    v.panel_fill = bg;
+    v.window_fill = bg;
+    v.extreme_bg_color = bg;
+    v.window_stroke = egui::Stroke::new(1.0_f32, fg);
+    v.window_shadow = egui::Shadow::NONE;
+    v.popup_shadow = egui::Shadow::NONE;
+    v.selection.bg_fill = bg;
+    v.selection.stroke = egui::Stroke::new(2.0_f32, fg);
+    v.text_cursor.stroke = egui::Stroke::new(2.0_f32, fg);
+    v.interact_cursor = Some(egui::CursorIcon::PointingHand);
+    let w = &mut v.widgets;
+    for (state, width) in [
+        (&mut w.noninteractive, 1.0_f32),
+        (&mut w.inactive, 1.0),
+        (&mut w.hovered, 2.0),
+        (&mut w.active, 2.0),
+        (&mut w.open, 2.0),
+    ] {
+        state.bg_fill = bg;
+        state.weak_bg_fill = bg;
+        state.bg_stroke = egui::Stroke::new(width, fg);
+        state.fg_stroke = egui::Stroke::new(1.5_f32, fg);
+    }
+    v
+}
+
+/// System 12h/24h preference: GNOME setting, otherwise the time locale.
+fn uses_12h() -> bool {
+    let run = |cmd: &str, args: &[&str]| {
+        std::process::Command::new(cmd)
+            .args(args)
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    };
+    {
+        if let Some(v) = run(
+            "gsettings",
+            &["get", "org.gnome.desktop.interface", "clock-format"],
+        ) {
+            if v.contains("12h") {
+                return true;
+            }
+            if v.contains("24h")
+                && std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.contains("GNOME"))
+            {
+                return false;
+            }
+        }
+    }
+    run("locale", &["t_fmt"]).is_some_and(|f| ["%r", "%I", "%l"].iter().any(|k| f.contains(k)))
+}
+
+/// Own title bar, shown on hover.
+fn title_bar(ctx: &Context) {
+    use egui::ViewportCommand as Cmd;
+    egui::Area::new(Id::new("title"))
+        .fixed_pos(egui::Pos2::ZERO)
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            let size = egui::vec2(ctx.screen_rect().width(), 30.0);
+            let (rect, bar) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+            let (bg, fg) = (ui.visuals().panel_fill, ui.visuals().text_color());
+            ui.painter().rect_filled(rect, 0.0, bg);
+            if rect.width() >= 260.0 {
+                ui.painter().text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    "timergo",
+                    FontId::proportional(16.0),
+                    fg,
+                );
+            }
+            if bar.drag_started_by(egui::PointerButton::Primary) {
+                ctx.send_viewport_cmd(Cmd::StartDrag);
+            }
+            let line = egui::Stroke::new(1.5_f32, fg);
+            for (i, x) in [18.0_f32, 50.0, 82.0].into_iter().enumerate() {
+                let center = egui::pos2(rect.right() - x, rect.center().y);
+                let hit = egui::Rect::from_center_size(center, egui::vec2(28.0, 26.0));
+                let clicked = ui
+                    .interact(hit, Id::new(("window-button", i)), egui::Sense::click())
+                    .clicked();
+                let icon = egui::Rect::from_center_size(center, egui::vec2(10.0, 10.0));
+                match i {
+                    0 => {
+                        ui.painter()
+                            .line_segment([icon.left_top(), icon.right_bottom()], line);
+                        ui.painter()
+                            .line_segment([icon.right_top(), icon.left_bottom()], line);
+                        if clicked {
+                            ctx.send_viewport_cmd(Cmd::Close);
+                        }
+                    }
+                    1 => {
+                        ui.painter().rect_stroke(icon, 0.0_f32, line);
+                        let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                        if clicked {
+                            ctx.send_viewport_cmd(Cmd::Maximized(!max));
+                        }
+                    }
+                    _ => {
+                        ui.painter().hline(icon.x_range(), center.y, line);
+                        if clicked {
+                            ctx.send_viewport_cmd(Cmd::Minimized(true));
+                        }
+                    }
+                }
+            }
+        });
+}
+
+/// Undecorated windows need their own resize edges.
+fn resize_edges(ctx: &Context) {
+    use egui::{viewport::ResizeDirection as D, CursorIcon as C};
+    let Some(p) = ctx.input(|i| i.pointer.hover_pos()) else {
+        return;
+    };
+    let r = ctx.screen_rect().shrink(5.0);
+    let (dir, icon) = match (
+        p.x < r.left(),
+        p.x > r.right(),
+        p.y < r.top(),
+        p.y > r.bottom(),
+    ) {
+        (true, _, true, _) => (D::NorthWest, C::ResizeNorthWest),
+        (_, true, true, _) => (D::NorthEast, C::ResizeNorthEast),
+        (true, _, _, true) => (D::SouthWest, C::ResizeSouthWest),
+        (_, true, _, true) => (D::SouthEast, C::ResizeSouthEast),
+        (true, ..) => (D::West, C::ResizeWest),
+        (_, true, ..) => (D::East, C::ResizeEast),
+        (_, _, true, _) => (D::North, C::ResizeNorth),
+        (.., true) => (D::South, C::ResizeSouth),
+        _ => return,
+    };
+    ctx.set_cursor_icon(icon);
+    if ctx.input(|i| i.pointer.primary_pressed()) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
+    }
+}
+
+fn corner(ctx: &Context, id: &str, align: Align2, add: impl FnOnce(&mut egui::Ui)) {
+    let mut offset = egui::vec2(-align.x().to_sign(), -align.y().to_sign()) * 8.0;
+    if align == Align2::CENTER_TOP {
+        offset.y = 38.0;
+    }
+    egui::Area::new(Id::new(id))
+        .anchor(align, offset)
+        .show(ctx, |ui| ui.horizontal(add));
+}
+
+impl eframe::App for App {
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        eframe::set_value(storage, eframe::APP_KEY, &self.settings);
+    }
+
+    fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        let [r, g, b] = self.settings.bg;
+        let [fr, fg, fb] = self.settings.fg;
+        ctx.set_visuals(theme(
+            Color32::from_rgb(r, g, b),
+            Color32::from_rgb(fr, fg, fb),
+        ));
+        if ctx.input(|i| i.pointer.has_pointer()) {
+            title_bar(ctx);
+        }
+        self.h12 = self.settings.h12.unwrap_or(self.system_h12);
+        self.sound.store(self.settings.sound, Relaxed);
+        if self.settings.no_pause && self.timer.as_ref().is_some_and(|t| t.paused.is_some()) {
+            self.toggle_pause(ctx);
+        }
+
+        let left = self.timer.as_ref().map(|t| {
+            t.paused
+                .unwrap_or_else(|| t.end.duration_since(SystemTime::now()).unwrap_or_default())
+        });
+        let done = left.is_some_and(|d| d.is_zero());
+        if let Some(t) = &mut self.timer {
+            if done && !t.seen_done {
+                t.seen_done = true;
+                self.show_settings = false; // make the flashing visible
+            }
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+
+        let screen = ctx.screen_rect();
+        // very small countdown window: let the numbers fill almost all of it
+        let tiny = !self.show_settings
+            && self.timer.is_some()
+            && (screen.width() < 260.0 || screen.height() < 150.0);
+        let frame = egui::Frame::none()
+            .fill(Color32::from_rgb(r, g, b))
+            .inner_margin(if tiny { 2.0 } else { 8.0 });
+        egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
+            if self.show_settings {
+                ui.add_space(30.0);
+                self.settings_ui(ui);
+            } else if let Some(d) = left {
+                let secs = d.as_millis().div_ceil(1000);
+                let with_seconds = self.settings.seconds;
+                let total = if with_seconds {
+                    secs
+                } else {
+                    secs.div_ceil(60) * 60
+                };
+                let (h, m, sec) = (total / 3600, total / 60 % 60, total % 60);
+                let text = match (h > 0, with_seconds) {
+                    (true, true) => format!("{h:02}:{m:02}:{sec:02}"),
+                    (true, false) => format!("{h:02}:{m:02}"),
+                    (false, true) => format!("{m:02}:{sec:02}"),
+                    (false, false) => format!("{m:02}"),
+                };
+                let width_per_size = text.len() as f32 * 0.6 + if tiny { 0.05 } else { 0.2 };
+                let rect = ui.max_rect();
+                let size = (rect.width() / width_per_size)
+                    .min(rect.height() * if tiny { 0.95 } else { 0.6 })
+                    .min(600.0);
+                let ms = SystemTime::UNIX_EPOCH
+                    .elapsed()
+                    .unwrap_or_default()
+                    .as_millis();
+                if !done || ms / 500 % 2 == 0 {
+                    let [r, g, b] = self.settings.fg;
+                    ui.painter().text(
+                        rect.center(),
+                        Align2::CENTER_CENTER,
+                        text,
+                        FontId::monospace((size / 2.0).floor() * 2.0),
+                        Color32::from_rgb(r, g, b),
+                    );
+                }
+            } else {
+                self.start_ui(ui);
+            }
+        });
+
+        resize_edges(ctx);
+
+        let compact = self.timer.is_some() && !self.show_settings;
+        if self.compact != Some(compact) {
+            use egui::ViewportCommand as Cmd;
+            let current = ctx.screen_rect().size();
+            if compact {
+                ctx.send_viewport_cmd(Cmd::MinInnerSize(egui::vec2(130.0, 70.0)));
+                if let Some(size) = self.small_size.take() {
+                    ctx.send_viewport_cmd(Cmd::InnerSize(size));
+                }
+            } else {
+                let min = egui::vec2(320.0, 340.0);
+                ctx.send_viewport_cmd(Cmd::MinInnerSize(min));
+                if current.x < min.x || current.y < min.y {
+                    self.small_size = self.timer.is_some().then_some(current);
+                    ctx.send_viewport_cmd(Cmd::InnerSize(current.max(min)));
+                }
+            }
+            self.compact = Some(compact);
+        }
+        if self.show_settings {
+            return;
+        }
+        let Some(t) = &self.timer else {
+            corner(ctx, "br", Align2::RIGHT_BOTTOM, |ui| {
+                if ui.button("Settings").clicked() {
+                    self.show_settings = true;
+                }
+            });
+            return;
+        };
+        if !ctx.input(|i| i.pointer.has_pointer()) {
+            return;
+        }
+
+        let (until, end, paused) = (t.until, t.end, t.paused.is_some());
+        let screen = ctx.screen_rect();
+        let narrow = screen.width() < 240.0;
+        if until && screen.height() >= 120.0 {
+            corner(ctx, "top", Align2::CENTER_TOP, |ui| {
+                let format = if self.h12 { "%-I:%M %p" } else { "%H:%M" };
+                ui.label(format!(
+                    "Until {}",
+                    DateTime::<Local>::from(end).format(format)
+                ));
+            });
+        }
+        if !self.settings.no_pause && !until && !done {
+            corner(ctx, "bl", Align2::LEFT_BOTTOM, |ui| {
+                let label = match (paused, narrow) {
+                    (true, false) => "Resume",
+                    (false, false) => "Pause",
+                    (true, true) => "▶",
+                    (false, true) => "⏸",
+                };
+                if ui.button(label).clicked() {
+                    self.toggle_pause(ctx);
+                }
+            });
+        }
+        corner(ctx, "br", Align2::RIGHT_BOTTOM, |ui| {
+            if ui.button(if narrow { "⏹" } else { "Stop" }).clicked() {
+                self.timer = None;
+            }
+            if ui.button(if narrow { "⚙" } else { "Settings" }).clicked() {
+                self.show_settings = true;
+            }
+        });
+    }
+}
+
+fn main() -> eframe::Result {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_app_id("timergo")
+            .with_decorations(false)
+            .with_inner_size([380.0, 360.0])
+            .with_min_inner_size([320.0, 340.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "timergo",
+        options,
+        Box::new(|cc| {
+            let settings = cc
+                .storage
+                .and_then(|s| eframe::get_value(s, eframe::APP_KEY))
+                .unwrap_or_default();
+            Ok(Box::new(App {
+                settings,
+                system_h12: uses_12h(),
+                ..Default::default()
+            }))
+        }),
+    )
+}
