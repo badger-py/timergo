@@ -18,6 +18,7 @@ struct Settings {
     sound: bool,
     h12: Option<bool>,
     seconds: bool,
+    opacity: u8,
 }
 
 impl Default for Settings {
@@ -29,6 +30,7 @@ impl Default for Settings {
             sound: true,
             h12: None,
             seconds: true,
+            opacity: 100,
         }
     }
 }
@@ -221,6 +223,15 @@ impl App {
                 s.h12 = Some(false);
             }
         });
+        row(ui, "Opacity", |ui| {
+            // solid rail and handle, so the slider shows in the two-color theme
+            let fg = ui.visuals().text_color();
+            let w = &mut ui.visuals_mut().widgets;
+            for state in [&mut w.inactive, &mut w.hovered, &mut w.active] {
+                state.bg_fill = fg;
+            }
+            ui.add(egui::Slider::new(&mut s.opacity, 10..=100).show_value(false));
+        });
         row(ui, "Colors", |ui| {
             ui.spacing_mut().interact_size = egui::vec2(44.0, 26.0);
             for color in [&mut s.bg, &mut s.fg] {
@@ -242,14 +253,24 @@ impl App {
 
     fn start_ui(&mut self, ui: &mut egui::Ui) {
         ui.add_space(36.0);
+        let slash = egui::pos2(ui.max_rect().center().x, ui.cursor().top() + 15.0);
+        ui.painter().text(
+            slash,
+            Align2::CENTER_CENTER,
+            "/",
+            FontId::proportional(28.0),
+            ui.visuals().text_color(),
+        );
         ui.columns(2, |c| {
-            c[0].vertical_centered(|ui| {
+            c[0].with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                ui.add_space(40.0);
                 if tab(ui, "Duration", !self.until_tab) {
                     self.until_tab = false;
                     self.error = "";
                 }
             });
-            c[1].vertical_centered(|ui| {
+            c[1].horizontal(|ui| {
+                ui.add_space(45.0);
                 if tab(ui, "Until", self.until_tab) {
                     self.until_tab = true;
                     self.error = "";
@@ -340,6 +361,14 @@ fn tab_sized(ui: &mut egui::Ui, label: &str, on: bool, size: f32) -> bool {
         .layout_no_wrap(label.into(), FontId::proportional(size), fg);
     let (rect, response) =
         ui.allocate_exact_size(galley.size() + egui::vec2(2.0, 6.0), egui::Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if response.hovered() {
+        ui.painter().rect_filled(
+            rect.expand2(egui::vec2(6.0, 1.0)),
+            4.0,
+            fg.gamma_multiply(0.18),
+        );
+    }
     ui.painter().galley(rect.min, galley.clone(), fg);
     if on {
         // egui has no bold font built in: draw twice, slightly offset
@@ -506,12 +535,28 @@ fn corner(ctx: &Context, id: &str, align: Align2, add: impl FnOnce(&mut egui::Ui
     }
     egui::Area::new(Id::new(id))
         .anchor(align, offset)
-        .show(ctx, |ui| ui.horizontal(add));
+        .show(ctx, |ui| {
+            // bigger hit targets, a bit tighter in a narrow window
+            let narrow = ctx.screen_rect().width() < 240.0;
+            ui.spacing_mut().button_padding = if narrow {
+                egui::vec2(7.0, 5.0)
+            } else {
+                egui::vec2(12.0, 7.0)
+            };
+            if let Some(font) = ui.style_mut().text_styles.get_mut(&egui::TextStyle::Button) {
+                font.size = if narrow { 15.0 } else { 17.0 };
+            }
+            ui.horizontal(add);
+        });
 }
 
 impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, eframe::APP_KEY, &self.settings);
+    }
+
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4] // the panel paints the background, with the chosen opacity
     }
 
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
@@ -549,7 +594,12 @@ impl eframe::App for App {
             && self.timer.is_some()
             && (screen.width() < 260.0 || screen.height() < 150.0);
         let frame = egui::Frame::none()
-            .fill(Color32::from_rgb(r, g, b))
+            .fill(Color32::from_rgba_unmultiplied(
+                r,
+                g,
+                b,
+                (self.settings.opacity.min(100) as u32 * 255 / 100) as u8,
+            ))
             .inner_margin(if tiny { 2.0 } else { 8.0 });
         egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
             if self.show_settings {
@@ -606,7 +656,7 @@ impl eframe::App for App {
                     ctx.send_viewport_cmd(Cmd::InnerSize(size));
                 }
             } else {
-                let min = egui::vec2(320.0, 340.0);
+                let min = egui::vec2(320.0, 380.0);
                 ctx.send_viewport_cmd(Cmd::MinInnerSize(min));
                 if current.x < min.x || current.y < min.y {
                     self.small_size = self.timer.is_some().then_some(current);
@@ -671,8 +721,9 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("timergo")
             .with_decorations(false)
-            .with_inner_size([380.0, 360.0])
-            .with_min_inner_size([320.0, 340.0]),
+            .with_transparent(true)
+            .with_inner_size([380.0, 400.0])
+            .with_min_inner_size([320.0, 380.0]),
         ..Default::default()
     };
     eframe::run_native(
