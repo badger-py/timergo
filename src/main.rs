@@ -383,6 +383,25 @@ fn tab_sized(ui: &mut egui::Ui, label: &str, on: bool, size: f32) -> bool {
     response.clicked()
 }
 
+fn readable_fg(bg: [u8; 3], fg: [u8; 3]) -> [u8; 3] {
+    let [dr, dg, db] = [
+        bg[0] as f32 - fg[0] as f32,
+        bg[1] as f32 - fg[1] as f32,
+        bg[2] as f32 - fg[2] as f32,
+    ];
+    let dist = (0.299 * dr * dr + 0.587 * dg * dg + 0.114 * db * db).sqrt();
+    if dist < 22.0 {
+        let luma = 0.299 * bg[0] as f32 + 0.587 * bg[1] as f32 + 0.114 * bg[2] as f32;
+        if luma > 128.0 {
+            [0; 3]
+        } else {
+            [255; 3]
+        }
+    } else {
+        fg
+    }
+}
+
 /// Everything is drawn with just the two user colors.
 fn theme(bg: Color32, fg: Color32) -> egui::Visuals {
     let mut v = egui::Visuals::dark();
@@ -393,7 +412,7 @@ fn theme(bg: Color32, fg: Color32) -> egui::Visuals {
     v.window_stroke = egui::Stroke::new(1.0_f32, fg);
     v.window_shadow = egui::Shadow::NONE;
     v.popup_shadow = egui::Shadow::NONE;
-    v.selection.bg_fill = bg;
+    v.selection.bg_fill = fg.gamma_multiply(0.35);
     v.selection.stroke = egui::Stroke::new(2.0_f32, fg);
     v.text_cursor.stroke = egui::Stroke::new(2.0_f32, fg);
     v.interact_cursor = Some(egui::CursorIcon::PointingHand);
@@ -561,7 +580,7 @@ impl eframe::App for App {
 
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         let [r, g, b] = self.settings.bg;
-        let [fr, fg, fb] = self.settings.fg;
+        let [fr, fg, fb] = readable_fg(self.settings.bg, self.settings.fg);
         ctx.set_visuals(theme(
             Color32::from_rgb(r, g, b),
             Color32::from_rgb(fr, fg, fb),
@@ -630,13 +649,12 @@ impl eframe::App for App {
                     .unwrap_or_default()
                     .as_millis();
                 if !done || ms / 500 % 2 == 0 {
-                    let [r, g, b] = self.settings.fg;
                     ui.painter().text(
                         rect.center(),
                         Align2::CENTER_CENTER,
                         text,
                         FontId::monospace((size / 2.0).floor() * 2.0),
-                        Color32::from_rgb(r, g, b),
+                        Color32::from_rgb(fr, fg, fb),
                     );
                 }
             } else {
