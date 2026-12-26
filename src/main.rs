@@ -41,7 +41,7 @@ impl Default for Settings {
 }
 
 /// Smallest window that fits the start and settings screens.
-const FULL_MIN: egui::Vec2 = egui::vec2(320.0, 420.0);
+const FULL_MIN: egui::Vec2 = egui::vec2(400.0, 450.0);
 
 /// Seconds without mouse movement before a full-screen window hides its controls.
 const IDLE: f64 = 2.0;
@@ -916,7 +916,7 @@ fn main() -> eframe::Result {
             .with_icon(icon)
             .with_decorations(false)
             .with_transparent(true)
-            .with_inner_size([380.0, 430.0])
+            .with_inner_size(FULL_MIN)
             .with_min_inner_size(FULL_MIN),
         ..Default::default()
     };
