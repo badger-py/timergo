@@ -410,16 +410,17 @@ impl App {
 fn row(ui: &mut egui::Ui, label: &str, tip: &str, add: impl FnOnce(&mut egui::Ui)) {
     let scope = ui.scope(|ui| {
         ui.columns(2, |c| {
-            c[0].with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                ui.label(egui::RichText::new(label).size(24.0));
+            let label = c[0].with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                ui.label(egui::RichText::new(label).size(24.0)).rect
             });
-            c[1].horizontal(add);
-        });
+            label.inner.union(c[1].horizontal(add).response.rect)
+        })
     });
     if !tip.is_empty() {
         // added after the row: egui ignores hover on what lies under a clickable widget
-        let area = scope.response;
-        let hover = ui.interact(area.rect, area.id.with("tip"), egui::Sense::hover());
+        // only the row's contents, as the tip opens at the left edge of the hovered area
+        let id = scope.response.id.with("tip");
+        let hover = ui.interact(scope.inner, id, egui::Sense::hover());
         hover_tip(hover, tip);
     }
 }
