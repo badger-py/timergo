@@ -53,6 +53,7 @@ const FULL_MIN: egui::Vec2 = egui::vec2(400.0, 450.0);
 /// Seconds without mouse movement before a full-screen window hides its controls.
 const IDLE: f64 = 2.0;
 
+const REPO: &str = "https://github.com/badger-py/timergo";
 const LATEST: &str = "https://github.com/badger-py/timergo/releases/latest";
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -378,8 +379,30 @@ impl App {
             }
         });
         let back = egui::Button::new(egui::RichText::new("Back").size(22.0));
-        if ui.put(bottom(ui, 100.0, 36.0, 10.0), back).clicked() || escape {
+        let spot = bottom(ui, 100.0, 36.0, 10.0);
+        if ui.put(spot, back).clicked() || escape {
             self.show_settings = false;
+        }
+        // in the corner, level with Back
+        let corner = egui::pos2(ui.max_rect().left() + 10.0, spot.top());
+        let spot = egui::Rect::from_min_size(corner, egui::Vec2::splat(spot.height()));
+        let link = ui.allocate_rect(spot, egui::Sense::click());
+        let link = link.on_hover_cursor(egui::CursorIcon::PointingHand);
+        let fg = ui.visuals().text_color();
+        if link.hovered() {
+            // same highlight as the tabs
+            ui.painter()
+                .rect_filled(spot.expand(4.0), 4.0, fg.gamma_multiply(0.18));
+        }
+        ui.painter().text(
+            spot.center(),
+            Align2::CENTER_CENTER,
+            egui::special_emojis::GITHUB,
+            FontId::proportional(34.0),
+            fg,
+        );
+        if link.clicked() {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(REPO));
         }
     }
 
