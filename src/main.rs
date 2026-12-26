@@ -124,10 +124,13 @@ impl App {
     fn start(&mut self, ctx: &Context) {
         let now = Local::now();
         let end = if self.until_tab {
+            let mut clock = self.clock.trim().to_owned();
+            if !clock.contains(':') {
+                clock += ":00"; // a lone number is the hour
+            }
             let parsed = if self.h12 {
                 let text = format!(
-                    "{} {}",
-                    self.clock.trim(),
+                    "{clock} {}",
                     if self.pm.unwrap_or_else(now_pm) {
                         "PM"
                     } else {
@@ -136,7 +139,7 @@ impl App {
                 );
                 NaiveTime::parse_from_str(&text, "%I:%M %p")
             } else {
-                NaiveTime::parse_from_str(self.clock.trim(), "%H:%M")
+                NaiveTime::parse_from_str(&clock, "%H:%M")
             };
             let Ok(t) = parsed else {
                 self.error = "Enter time as HH:MM";
