@@ -19,6 +19,8 @@ struct Settings {
     h12: Option<bool>,
     seconds: bool,
     opacity: u8,
+    auto_shrink: bool,
+    shrunk_size: Option<egui::Vec2>, // None if the last countdown was not shrunk
 }
 
 impl Default for Settings {
@@ -31,9 +33,14 @@ impl Default for Settings {
             h12: Some(true),
             seconds: true,
             opacity: 100,
+            auto_shrink: true,
+            shrunk_size: None,
         }
     }
 }
+
+/// Smallest window that fits the start and settings screens.
+const FULL_MIN: egui::Vec2 = egui::vec2(320.0, 420.0);
 
 struct Timer {
     end: SystemTime,
@@ -52,7 +59,7 @@ struct App {
     until_tab: bool,
     h12: bool,
     compact: Option<bool>,
-    small_size: Option<egui::Vec2>,
+    small_size: Option<egui::Vec2>, // applied once the countdown is shown
     pm: Option<bool>, // None follows the current time
     minutes: String,
     clock: String,
@@ -171,6 +178,9 @@ impl App {
             until: self.until_tab,
             seen_done: false,
         });
+        if self.settings.auto_shrink {
+            self.small_size = self.settings.shrunk_size;
+        }
     }
 
     fn toggle_pause(&mut self, ctx: &Context) {
@@ -211,6 +221,14 @@ impl App {
             }
             if tab(ui, "Off", !s.seconds) {
                 s.seconds = false;
+            }
+        });
+        row(ui, "Auto-shrink", |ui| {
+            if tab(ui, "On", s.auto_shrink) {
+                s.auto_shrink = true;
+            }
+            if tab(ui, "Off", !s.auto_shrink) {
+                s.auto_shrink = false;
             }
         });
         row(ui, "Clock", |ui| {
@@ -635,24 +653,34 @@ impl eframe::App for App {
 
         resize_edges(ctx);
 
+        use egui::ViewportCommand as Cmd;
         let compact = self.timer.is_some() && !self.show_settings;
+        let current = ctx.screen_rect().size();
+        let is_small = current.x < FULL_MIN.x || current.y < FULL_MIN.y;
+        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         if self.compact != Some(compact) {
-            use egui::ViewportCommand as Cmd;
-            let current = ctx.screen_rect().size();
             if compact {
                 ctx.send_viewport_cmd(Cmd::MinInnerSize(egui::vec2(130.0, 70.0)));
-                if let Some(size) = self.small_size.take() {
-                    ctx.send_viewport_cmd(Cmd::InnerSize(size));
+                if maximized && self.small_size.is_some() {
+                    ctx.send_viewport_cmd(Cmd::Maximized(false));
                 }
             } else {
-                let min = egui::vec2(320.0, 380.0);
-                ctx.send_viewport_cmd(Cmd::MinInnerSize(min));
-                if current.x < min.x || current.y < min.y {
+                ctx.send_viewport_cmd(Cmd::MinInnerSize(FULL_MIN));
+                if is_small {
                     self.small_size = self.timer.is_some().then_some(current);
-                    ctx.send_viewport_cmd(Cmd::InnerSize(current.max(min)));
+                    ctx.send_viewport_cmd(Cmd::InnerSize(current.max(FULL_MIN)));
                 }
             }
             self.compact = Some(compact);
+        } else if compact && !done && !maximized && self.small_size.is_none() {
+            // only while running: enlarging a finished timer must not count
+            self.settings.shrunk_size = is_small.then_some(current);
+        }
+        // a maximized window ignores size requests, so wait until it is restored
+        if compact && !maximized {
+            if let Some(size) = self.small_size.take() {
+                ctx.send_viewport_cmd(Cmd::InnerSize(size));
+            }
         }
         if self.show_settings {
             return;
@@ -706,13 +734,21 @@ impl eframe::App for App {
 }
 
 fn main() -> eframe::Result {
+    // COSMIC reports every Wayland window as tiled, so winit refuses to resize it from code.
+    // X11 windows do not have that problem.
+    if std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d == "COSMIC")
+        && std::env::var("DISPLAY").is_ok_and(|d| !d.is_empty())
+    {
+        std::env::remove_var("WAYLAND_DISPLAY");
+        std::env::remove_var("WAYLAND_SOCKET");
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("timergo")
             .with_decorations(false)
             .with_transparent(true)
-            .with_inner_size([380.0, 400.0])
-            .with_min_inner_size([320.0, 380.0]),
+            .with_inner_size([380.0, 430.0])
+            .with_min_inner_size(FULL_MIN),
         ..Default::default()
     };
     eframe::run_native(
