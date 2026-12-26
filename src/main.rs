@@ -230,6 +230,9 @@ impl App {
     }
 
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
+        // with a color picker open, Escape only closes the picker
+        let escape =
+            ui.input(|i| i.key_pressed(egui::Key::Escape)) && !ui.memory(|m| m.any_popup_open());
         let h12 = self.h12;
         let s = &mut self.settings;
         ui.spacing_mut().item_spacing = egui::vec2(16.0, 6.0);
@@ -297,7 +300,7 @@ impl App {
             }
         });
         let back = egui::Button::new(egui::RichText::new("Back").size(22.0));
-        if ui.put(bottom(ui, 100.0, 36.0), back).clicked() {
+        if ui.put(bottom(ui, 100.0, 36.0), back).clicked() || escape {
             self.show_settings = false;
         }
     }
