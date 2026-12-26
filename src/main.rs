@@ -53,6 +53,10 @@ const FULL_MIN: egui::Vec2 = egui::vec2(400.0, 450.0);
 /// Seconds without mouse movement before a full-screen window hides its controls.
 const IDLE: f64 = 2.0;
 
+const LATEST: &str = "https://github.com/badger-py/timergo/releases/latest";
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 struct Timer {
     end: SystemTime,
     paused: Option<Duration>,
@@ -79,6 +83,39 @@ struct App {
     pointer_used: f64,                  // when the pointer last moved or clicked
     on_top: bool,                       // what the system was last asked for
     pinner: Option<mpsc::Sender<bool>>, // COSMIC only
+    update: Arc<AtomicBool>,            // a newer version is out, until the popup is closed
+}
+
+fn parse_version(text: &str) -> Option<Vec<u32>> {
+    let numbers = text.trim_start_matches('v').split('.');
+    numbers.map(|n| n.parse().ok()).collect()
+}
+
+/// Asks GitHub once, in the background. Any failure, like being offline, is ignored.
+fn check_update(ctx: Context) -> Arc<AtomicBool> {
+    let found = Arc::new(AtomicBool::new(false));
+    let result = found.clone();
+    thread::spawn(move || {
+        // the page redirects to the latest tag, so its address is all that is needed
+        let agent = ureq::Agent::config_builder()
+            .max_redirects(0)
+            .timeout_global(Some(Duration::from_secs(15)))
+            .build()
+            .new_agent();
+        let Ok(response) = agent.head(LATEST).call() else {
+            return;
+        };
+        let latest = response
+            .headers()
+            .get("location")
+            .and_then(|url| url.to_str().ok()?.rsplit('/').next())
+            .and_then(parse_version);
+        if latest.is_some_and(|v| Some(v) > parse_version(VERSION)) {
+            result.store(true, Relaxed);
+            ctx.request_repaint();
+        }
+    });
+    found
 }
 
 /// Alarm runs off the UI thread, so it fires even if the window is not being redrawn.
@@ -532,6 +569,7 @@ fn theme(bg: Color32, fg: Color32) -> egui::Visuals {
     v.selection.bg_fill = fg.gamma_multiply(0.35);
     v.selection.stroke = egui::Stroke::new(2.0_f32, fg);
     v.text_cursor.stroke = egui::Stroke::new(2.0_f32, fg);
+    v.hyperlink_color = fg;
     v.interact_cursor = Some(egui::CursorIcon::PointingHand);
     let w = &mut v.widgets;
     for (state, width) in [
@@ -731,6 +769,54 @@ fn color_button(ui: &mut egui::Ui, rgb: &mut [u8; 3]) -> egui::Response {
     button
 }
 
+/// Returns false once closed.
+fn update_popup(ctx: &Context) -> bool {
+    let mut open = true;
+    let margin = 12.0;
+    let frame = egui::Frame::window(&ctx.style()).rounding(0.0);
+    egui::Window::new("Update")
+        .title_bar(false) // own one, as egui's close button has no outline
+        .frame(frame.inner_margin(margin))
+        .anchor(Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .resizable(false)
+        .show(ctx, |ui| {
+            ui.set_width(334.0);
+            let size = egui::vec2(ui.available_width(), 28.0);
+            let (bar, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+            let fg = ui.visuals().text_color();
+            let title = FontId::proportional(22.0);
+            ui.painter()
+                .text(bar.center(), Align2::CENTER_CENTER, "Update", title, fg);
+            let close = egui::Rect::from_min_max(bar.right_top() - egui::vec2(28.0, 0.0), bar.max);
+            if ui.put(close, egui::Button::new("")).clicked() {
+                open = false;
+            }
+            let icon = close.shrink(8.5);
+            let line = egui::Stroke::new(1.5_f32, fg);
+            ui.painter()
+                .line_segment([icon.left_top(), icon.right_bottom()], line);
+            ui.painter()
+                .line_segment([icon.right_top(), icon.left_bottom()], line);
+            // edge to edge, which is outside of what the contents may paint on
+            let painter = ctx.layer_painter(ui.layer_id());
+            painter.hline(
+                bar.x_range().expand(margin),
+                painter.round_to_pixel(bar.bottom() + margin) + 0.5 / ctx.pixels_per_point(),
+                ui.visuals().window_stroke,
+            );
+            ui.add_space(margin * 2.0 - ui.spacing().item_spacing.y);
+
+            ui.label(
+                egui::RichText::new("There's a new version of timergo. You can install it at")
+                    .size(16.0),
+            );
+            let address = LATEST.trim_start_matches("https://");
+            let link = egui::RichText::new(address).size(16.0).underline();
+            ui.hyperlink_to(link, LATEST);
+        });
+    open
+}
+
 fn corner(ctx: &Context, id: &str, align: Align2, add: impl FnOnce(&mut egui::Ui)) {
     let mut offset = egui::vec2(-align.x().to_sign(), -align.y().to_sign()) * 8.0;
     if align == Align2::CENTER_TOP {
@@ -891,6 +977,9 @@ impl eframe::App for App {
                     self.show_settings = true;
                 }
             });
+            if self.update.load(Relaxed) && !update_popup(ctx) {
+                self.update.store(false, Relaxed);
+            }
             return;
         };
         if !active {
@@ -972,6 +1061,7 @@ fn main() -> eframe::Result {
             Ok(Box::new(App {
                 settings,
                 pinner,
+                update: check_update(cc.egui_ctx.clone()),
                 ..Default::default()
             }))
         }),
