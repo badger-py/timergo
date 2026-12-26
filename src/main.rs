@@ -354,6 +354,7 @@ impl App {
                         ui.add_space((ui.available_width() - 148.0) / 2.0);
                         let edit = ui.add(
                             egui::TextEdit::singleline(text)
+                                .char_limit(if self.until_tab { 5 } else { 4 }) // "HH:MM", "5999"
                                 .font(FontId::proportional(36.0))
                                 .horizontal_align(egui::Align::Center)
                                 .frame(false)
