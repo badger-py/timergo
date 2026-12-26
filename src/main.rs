@@ -289,7 +289,7 @@ impl App {
             }
             ui.vertical(|ui| {
                 ui.add_space(5.0); // level with the label
-                ui.add(egui::Slider::new(&mut s.opacity, 10..=100).show_value(false));
+                ui.add(egui::Slider::new(&mut s.opacity, 0..=100).show_value(false));
             });
         });
         row(ui, "Colors", "", |ui| {
