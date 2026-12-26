@@ -42,6 +42,9 @@ impl Default for Settings {
 /// Smallest window that fits the start and settings screens.
 const FULL_MIN: egui::Vec2 = egui::vec2(320.0, 420.0);
 
+/// Seconds without mouse movement before a full-screen window hides its controls.
+const IDLE: f64 = 2.0;
+
 struct Timer {
     end: SystemTime,
     paused: Option<Duration>,
@@ -64,6 +67,8 @@ struct App {
     minutes: String,
     clock: String,
     error: &'static str,
+    pointer: Option<egui::Pos2>,
+    pointer_used: f64, // when the pointer last moved or clicked
 }
 
 /// Alarm runs off the UI thread, so it fires even if the window is not being redrawn.
@@ -184,6 +189,33 @@ impl App {
         if self.settings.auto_shrink {
             self.small_size = self.settings.shrunk_size;
         }
+    }
+
+    /// Whether to show the controls: the pointer is here and, in full screen, not idle.
+    fn pointer_active(&mut self, ctx: &Context) -> bool {
+        let (now, pos, clicked, full) = ctx.input(|i| {
+            let (v, size) = (i.viewport(), i.screen_rect.size());
+            // the monitor check catches full screen set by the system
+            let full = v.maximized == Some(true)
+                || v.fullscreen == Some(true)
+                || v.monitor_size
+                    .is_some_and(|m| size.x + 1.0 >= m.x && size.y + 1.0 >= m.y);
+            // not any_down: the system can swallow the release after a window drag
+            let clicked = i.pointer.any_pressed() || i.pointer.any_released();
+            (i.time, i.pointer.latest_pos(), clicked, full)
+        });
+        if pos != self.pointer || clicked {
+            self.pointer = pos;
+            self.pointer_used = now;
+        }
+        let left = IDLE - (now - self.pointer_used);
+        if pos.is_none() || !full {
+            return pos.is_some();
+        }
+        if left > 0.0 {
+            ctx.request_repaint_after(Duration::from_secs_f64(left));
+        }
+        left > 0.0
     }
 
     fn toggle_pause(&mut self, ctx: &Context) {
@@ -577,7 +609,8 @@ impl eframe::App for App {
             Color32::from_rgb(r, g, b),
             Color32::from_rgb(fr, fg, fb),
         ));
-        if ctx.input(|i| i.pointer.has_pointer()) {
+        let active = self.pointer_active(ctx);
+        if active {
             title_bar(ctx);
         }
         self.h12 = self.settings.h12.unwrap_or(true);
@@ -655,6 +688,9 @@ impl eframe::App for App {
         });
 
         resize_edges(ctx);
+        if !active {
+            ctx.set_cursor_icon(egui::CursorIcon::None);
+        }
 
         use egui::ViewportCommand as Cmd;
         let compact = self.timer.is_some() && !self.show_settings;
@@ -696,7 +732,7 @@ impl eframe::App for App {
             });
             return;
         };
-        if !ctx.input(|i| i.pointer.has_pointer()) {
+        if !active {
             return;
         }
 
