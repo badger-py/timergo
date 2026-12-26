@@ -255,7 +255,7 @@ impl App {
                 s.sound = false;
             }
         });
-        row(ui, "Seconds", "", |ui| {
+        row(ui, "Show seconds", "", |ui| {
             if tab(ui, "On", s.seconds) {
                 s.seconds = true;
             }
