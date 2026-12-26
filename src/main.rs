@@ -339,7 +339,7 @@ impl App {
             });
         });
         ui.add_space(28.0);
-        let enter = ui
+        let (edit, enter) = ui
             .vertical_centered(|ui| {
                 ui.add_space(28.0);
                 let text = if self.until_tab {
@@ -392,12 +392,16 @@ impl App {
                     })
                     .inner;
                 ui.label(self.error);
-                edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                (edit, enter)
             })
             .inner;
         let button = egui::Button::new(egui::RichText::new("Start").size(24.0));
         if ui.put(bottom(ui, 150.0, 44.0), button).clicked() || enter {
             self.start(ui.ctx());
+            if !self.error.is_empty() {
+                edit.request_focus(); // keep typing after a rejected time
+            }
         }
     }
 }
