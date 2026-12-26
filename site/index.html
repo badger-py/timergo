@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>timergo</title>
+<meta name="description" content="timergo: a minimal desktop timer, made to keep you productive.">
+<meta name="theme-color" content="#0a0a0a">
+<link rel="icon" href="logo.svg" type="image/svg+xml">
+<style>
+@font-face {
+  font-family: Ubuntu;
+  src: url(ubuntu.woff2) format("woff2");
+  font-weight: 100 800;
+  font-display: swap;
+}
+
+* { box-sizing: border-box; margin: 0; }
+
+body {
+  /* one unit that follows whichever side of the window is tighter */
+  --u: min(1vw, 1.7vh);
+  position: relative;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  background: #0a0a0a;
+  color: #fff;
+  font-family: Ubuntu, system-ui, sans-serif;
+}
+
+::selection { background: #ffffff45; }
+
+a { color: inherit; text-decoration: none; }
+a:focus-visible { outline: 2px solid #fff; outline-offset: 4px; }
+
+/* runs from the timer to the start window, see the script */
+.line {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke: #5c5c5c;
+  stroke-width: 2;
+  pointer-events: none;
+}
+.line path {
+  stroke-dasharray: 1;
+  animation: draw 1.6s .7s cubic-bezier(.5, 0, .2, 1) backwards;
+}
+
+/* windows */
+.win {
+  position: absolute;
+  height: auto;
+  border-radius: 6px;
+  user-select: none;
+  outline: 1px solid #2c2c2c;
+  box-shadow: 0 30px 80px #000;
+  rotate: var(--tilt);
+  transition: rotate .5s cubic-bezier(.2, .8, .2, 1), scale .5s cubic-bezier(.2, .8, .2, 1);
+  animation: arrive .9s cubic-bezier(.2, .8, .2, 1) backwards;
+}
+.win:hover { rotate: 0deg; scale: 1.03; }
+.timer    { --tilt: -7deg;  width: calc(27 * var(--u)); left: 3%;  top: 9%; }
+.settings { --tilt: -7deg;  width: calc(24 * var(--u)); left: 5%;  bottom: 5%; animation-delay: .12s; }
+.start    { --tilt: -11deg; width: calc(36 * var(--u)); right: 4%;  bottom: 11%; animation-delay: .24s; }
+
+/* center */
+main {
+  position: absolute;
+  top: 43%;
+  left: 50%;
+  translate: -50% -50%;
+  width: max-content;
+  padding: 1rem 2rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+h1 {
+  display: flex;
+  align-items: center;
+  gap: .22em;
+  font-size: clamp(3rem, calc(6.4 * var(--u)), 7rem);
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: -.035em;
+}
+h1 img { width: .84em; height: .84em; border-radius: 22%; outline: 1px solid #333; }
+p {
+  margin-top: 1.1rem;
+  color: #a8a8a8;
+  font-size: clamp(1.05rem, calc(1.6 * var(--u)), 1.6rem);
+}
+.install {
+  margin-top: 2.6rem;
+  padding: .85em 2.4em;
+  border: 1px solid #fff;
+  border-radius: 6px;
+  background: #0a0a0a;
+  font-size: clamp(1.05rem, calc(1.4 * var(--u)), 1.4rem);
+  transition: background .2s, color .2s;
+}
+.install span { display: inline-block; margin-left: .35em; transition: translate .2s; }
+.install:hover { background: #fff; color: #000; }
+.install:hover span { translate: .3em 0; }
+
+.github {
+  position: absolute;
+  top: 1.75rem;
+  right: 1.75rem;
+  z-index: 1;
+  padding: .5rem;
+  line-height: 0;
+  opacity: .75;
+  transition: opacity .2s;
+}
+.github:hover { opacity: 1; }
+.github svg { width: 28px; height: 28px; fill: currentColor; }
+
+@keyframes arrive { from { opacity: 0; translate: 0 40px; } }
+@keyframes draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+
+/* narrow screens: windows peek in above and below the text */
+@media (max-aspect-ratio: 1/1) {
+  body { --u: min(1vw, .6vh); }
+  .line { display: none; }
+  main { top: 46%; }
+  .timer    { width: calc(54 * var(--u)); left: -5%; top: 8%; }
+  .settings { width: calc(44 * var(--u)); left: -7%; bottom: -3%; }
+  .start    { width: calc(74 * var(--u)); right: -16%; bottom: 5%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, .line path { animation: none !important; transition: none !important; }
+}
+</style>
+</head>
+<body>
+<svg class="line" aria-hidden="true"><path pathLength="1"/></svg>
+
+<img class="win timer" src="timer.png" srcset="timer-480.png 480w, timer-960.png 960w, timer.png 1800w"
+     sizes="(max-aspect-ratio: 1/1) min(54vw, 32.4vh), min(27vw, 45.9vh)"
+     width="1800" height="828" draggable="false" alt="timergo counting down, 58:54 left">
+<img class="win settings" src="settings.png" srcset="settings-480.png 480w, settings-960.png 960w, settings.png 1824w"
+     sizes="(max-aspect-ratio: 1/1) min(44vw, 26.4vh), min(24vw, 40.8vh)"
+     width="1824" height="1800" draggable="false" alt="timergo settings: pausing, sound, seconds, size, clock, opacity and colors">
+<img class="win start" src="start.png" srcset="start-480.png 480w, start-960.png 960w, start.png 2640w"
+     sizes="(max-aspect-ratio: 1/1) min(74vw, 44.4vh), min(36vw, 61.2vh)"
+     width="2640" height="1800" draggable="false" alt="timergo start window set to 21 minutes">
+
+<main>
+  <h1>timergo <img src="logo.svg" alt=""></h1>
+  <p>made to keep you productive</p>
+  <a class="install" href="https://github.com/badger-py/timergo/releases/latest">Install <span aria-hidden="true">→</span></a>
+</main>
+
+<a class="github" href="https://github.com/badger-py/timergo" aria-label="timergo on GitHub">
+  <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
+</a>
+
+<script>
+const box = c => {
+  const e = document.querySelector(c);
+  return { x: e.offsetLeft, y: e.offsetTop, w: e.offsetWidth, h: e.offsetHeight };
+};
+
+// Both ends hide behind a window; in between the line passes right of the settings.
+function drawLine() {
+  const t = box(".timer"), s = box(".settings"), e = box(".start");
+  const ax = t.x + t.w * .8, ay = t.y + t.h * .8;
+  const bx = s.x + s.w * 1.14, by = s.y + s.h * .12;
+  const cx = e.x + e.w * .2, cy = e.y + e.h * .85;
+  const d1 = (by - ay) * .5, d2 = (cy - by) * .75;
+  document.querySelector(".line path").setAttribute("d",
+    `M${ax} ${ay} C${ax} ${ay + d1} ${bx} ${by - d1} ${bx} ${by} ` +
+    `C${bx} ${by + d2} ${bx + (cx - bx) * .3} ${cy} ${cx} ${cy}`);
+}
+drawLine();
+addEventListener("resize", drawLine);
+</script>
+</body>
+</html>
