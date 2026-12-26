@@ -1,4 +1,5 @@
 use chrono::{DateTime, Local, NaiveTime, Timelike};
+use eframe::egui::ecolor::{Hsva, HsvaGamma};
 use eframe::egui::{self, Align2, Color32, Context, FontId, Id};
 use std::sync::{
     atomic::{AtomicBool, Ordering::Relaxed},
@@ -63,7 +64,7 @@ struct App {
     h12: bool,
     compact: Option<bool>,
     small_size: Option<egui::Vec2>, // applied once the countdown is shown
-    pm: Option<bool>, // None follows the current time
+    pm: Option<bool>,               // None follows the current time
     minutes: String,
     clock: String,
     error: &'static str,
@@ -298,7 +299,7 @@ impl App {
                 // the picker popup needs egui's normal colors, not the two-color theme
                 let themed = ui.ctx().style().visuals.clone();
                 ui.ctx().set_visuals(egui::Visuals::dark());
-                let swatch = ui.color_edit_button_srgb(color);
+                let swatch = color_button(ui, color);
                 ui.ctx().set_visuals(themed);
                 // outline, so a swatch in the background color stays visible
                 let line = egui::Stroke::new(1.0_f32, ui.visuals().text_color());
@@ -601,6 +602,100 @@ fn resize_edges(ctx: &Context) {
     if ctx.input(|i| i.pointer.primary_pressed()) {
         ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
     }
+}
+
+/// Area that picks a point by click or drag, painted with a gradient and a marker at `value`.
+fn gradient(
+    ui: &mut egui::Ui,
+    size: egui::Vec2,
+    value: &mut egui::Vec2, // 0..=1 from the top left
+    color_at: impl Fn(f32, f32) -> Color32,
+) {
+    const N: u32 = 36;
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+    if let Some(p) = response.interact_pointer_pos() {
+        *value = ((p - rect.min) / size).clamp(egui::Vec2::ZERO, egui::vec2(1.0, 1.0));
+    }
+    let mut mesh = egui::Mesh::default();
+    for y in 0..=N {
+        for x in 0..=N {
+            let (tx, ty) = (x as f32 / N as f32, y as f32 / N as f32);
+            let pos = rect.min + egui::vec2(tx, ty) * size;
+            mesh.colored_vertex(pos, color_at(tx, ty));
+            if x < N && y < N {
+                let i = y * (N + 1) + x;
+                mesh.add_triangle(i, i + 1, i + N + 1);
+                mesh.add_triangle(i + 1, i + N + 2, i + N + 1);
+            }
+        }
+    }
+    ui.painter().add(mesh);
+    let marker = rect.min + *value * size;
+    for (radius, color) in [(6.0, Color32::BLACK), (5.0, Color32::WHITE)] {
+        let line = egui::Stroke::new(1.5_f32, color);
+        ui.painter().circle_stroke(marker, radius, line);
+    }
+}
+
+/// Color swatch that opens a picker. egui's own one has extra buttons that can't be hidden.
+fn color_button(ui: &mut egui::Ui, rgb: &mut [u8; 3]) -> egui::Response {
+    let id = ui.auto_id_with("color");
+    let (rect, button) = ui.allocate_exact_size(ui.spacing().interact_size, egui::Sense::click());
+    let [r, g, b] = *rgb;
+    ui.painter()
+        .rect_filled(rect, 2.0_f32, Color32::from_rgb(r, g, b));
+    if button.clicked() {
+        ui.memory_mut(|m| m.toggle_popup(id));
+    }
+    if !ui.memory(|m| m.is_popup_open(id)) {
+        return button;
+    }
+
+    let area = egui::Area::new(id)
+        .order(egui::Order::Foreground)
+        .fixed_pos(rect.max)
+        .show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                // remembered, so the hue survives passing through gray or black
+                let mut c = ui
+                    .data(|d| d.get_temp::<HsvaGamma>(id))
+                    .filter(|&c| Hsva::from(c).to_srgb() == *rgb)
+                    .unwrap_or_else(|| Hsva::from_srgb(*rgb).into());
+
+                let mut sv = egui::vec2(c.s, 1.0 - c.v);
+                gradient(ui, egui::Vec2::splat(275.0), &mut sv, |s, y| {
+                    HsvaGamma { s, v: 1.0 - y, ..c }.into()
+                });
+                (c.s, c.v) = (sv.x, 1.0 - sv.y);
+
+                let mut hue = egui::vec2(c.h, 0.5);
+                gradient(ui, egui::vec2(275.0, 18.0), &mut hue, |h, _| {
+                    HsvaGamma {
+                        h,
+                        s: 1.0,
+                        v: 1.0,
+                        a: 1.0,
+                    }
+                    .into()
+                });
+                c.h = hue.x;
+                *rgb = Hsva::from(c).to_srgb();
+
+                ui.horizontal(|ui| {
+                    for (value, prefix) in rgb.iter_mut().zip(["R ", "G ", "B "]) {
+                        ui.add(egui::DragValue::new(value).speed(0.5).prefix(prefix));
+                    }
+                });
+                ui.data_mut(|d| d.insert_temp(id, c));
+            });
+        })
+        .response;
+
+    let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    if !button.clicked() && (escape || area.clicked_elsewhere()) {
+        ui.memory_mut(|m| m.close_popup());
+    }
+    button
 }
 
 fn corner(ctx: &Context, id: &str, align: Align2, add: impl FnOnce(&mut egui::Ui)) {
