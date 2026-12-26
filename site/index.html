@@ -17,13 +17,16 @@
 
 * { box-sizing: border-box; margin: 0; }
 
+/* clip on the body itself: phones widen the page to fit whatever sticks out of the root */
+html { overflow: hidden; background: #0a0a0a; }
+
 body {
   /* one unit that follows whichever side of the window is tighter */
   --u: min(1vw, 1.7vh);
   position: relative;
   height: 100vh;
   height: 100dvh;
-  overflow: hidden;
+  overflow: clip;
   background: #0a0a0a;
   color: #fff;
   font-family: Ubuntu, system-ui, sans-serif;
@@ -62,7 +65,7 @@ a:focus-visible { outline: 2px solid #fff; outline-offset: 4px; }
   transition: rotate .5s cubic-bezier(.2, .8, .2, 1), scale .5s cubic-bezier(.2, .8, .2, 1);
   animation: arrive .9s cubic-bezier(.2, .8, .2, 1) backwards;
 }
-.win:hover { rotate: 0deg; scale: 1.03; }
+@media (hover: hover) { .win:hover { rotate: 0deg; scale: 1.03; } }
 .timer    { --tilt: -7deg;  width: calc(27 * var(--u)); left: 3%;  top: 9%; }
 .settings { --tilt: -7deg;  width: calc(24 * var(--u)); left: 5%;  bottom: 5%; animation-delay: .12s; }
 .start    { --tilt: -11deg; width: calc(36 * var(--u)); right: 4%;  bottom: 11%; animation-delay: .24s; }
@@ -124,14 +127,63 @@ p {
 @keyframes arrive { from { opacity: 0; translate: 0 40px; } }
 @keyframes draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
 
-/* narrow screens: windows peek in above and below the text */
+/* phones on their side and other short windows */
+@media (max-height: 500px) and (min-aspect-ratio: 1/1) {
+  h1 { font-size: clamp(2rem, calc(6.4 * var(--u)), 3rem); }
+  p { margin-top: .7rem; font-size: 1rem; }
+  .install { margin-top: 1.4rem; padding: .7em 1.8em; font-size: 1rem; }
+  .github { top: 1rem; right: 1rem; }
+  .start { width: calc(33 * var(--u)); right: 3%; bottom: 8%; }
+}
+
+/* tablets and tall windows: one screen, the timer above the text, the rest below */
 @media (max-aspect-ratio: 1/1) {
-  body { --u: min(1vw, .6vh); }
+  /* what the text leaves free, shared by the windows */
+  body { --u: min(1vw, (90vh - 19rem) / 70); }
   .line { display: none; }
-  main { top: 46%; }
-  .timer    { width: calc(54 * var(--u)); left: -5%; top: 8%; }
-  .settings { width: calc(44 * var(--u)); left: -7%; bottom: -3%; }
-  .start    { width: calc(74 * var(--u)); right: -16%; bottom: 5%; }
+  main { top: 45%; }
+  h1 { font-size: clamp(3rem, 9vw, 5.5rem); }
+  p { font-size: clamp(1.05rem, 2.6vw, 1.5rem); }
+  .install { font-size: clamp(1.05rem, 2.3vw, 1.35rem); }
+  .timer    { width: calc(46 * var(--u)); left: 5%; top: 6%; }
+  .settings { width: calc(36 * var(--u)); left: 4%; bottom: 4%; }
+  .start    { width: calc(50 * var(--u)); right: 4%; bottom: 9%; }
+}
+
+/* phones: one screen too, the timer and the start window around the text */
+@media (max-aspect-ratio: 1/1) and (max-width: 599.98px) {
+  body {
+    /* the text and the gaps take 18rem, the windows are --rows tall together */
+    --rows: 103;
+    --u: min(1vw, (100dvh - 18rem) / var(--rows));
+    padding: 1.5rem 0 1rem;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-evenly;
+  }
+  .win { position: relative; inset: auto; flex: none; }
+  .timer { --tilt: -6deg; width: calc(62 * var(--u)); margin-left: 5%; align-self: flex-start; }
+  main { position: relative; inset: auto; z-index: 1; order: 1; translate: none; }
+  h1 { font-size: 3.5rem; }
+  p { font-size: 1.15rem; }
+  .install { margin-top: 2rem; font-size: 1.15rem; }
+  .settings { display: none; }
+  .start { --tilt: -5deg; order: 3; width: calc(88 * var(--u)); }
+  .github { top: 1.25rem; right: 1.25rem; }
+}
+
+/* tall phones have room for the settings, behind the start window */
+@media (max-aspect-ratio: 8/15) and (max-width: 599.98px) {
+  body { --rows: 136; }
+  .settings {
+    --tilt: 5deg;
+    display: block;
+    order: 2;
+    width: calc(48 * var(--u));
+    margin: 0 7% calc(-14 * var(--u)) 0;
+    align-self: flex-end;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -143,13 +195,13 @@ p {
 <svg class="line" aria-hidden="true"><path pathLength="1"/></svg>
 
 <img class="win timer" src="timer.png" srcset="timer-480.png 480w, timer-960.png 960w, timer.png 1800w"
-     sizes="(max-aspect-ratio: 1/1) min(54vw, 32.4vh), min(27vw, 45.9vh)"
+     sizes="(max-aspect-ratio: 1/1) and (max-width: 599.98px) 62vw, (max-aspect-ratio: 1/1) 46vw, min(27vw, 45.9vh)"
      width="1800" height="828" draggable="false" alt="timergo counting down, 58:54 left">
 <img class="win settings" src="settings.png" srcset="settings-480.png 480w, settings-960.png 960w, settings.png 1824w"
-     sizes="(max-aspect-ratio: 1/1) min(44vw, 26.4vh), min(24vw, 40.8vh)"
+     sizes="(max-aspect-ratio: 1/1) and (max-width: 599.98px) 48vw, (max-aspect-ratio: 1/1) 36vw, min(24vw, 40.8vh)"
      width="1824" height="1800" draggable="false" alt="timergo settings: pausing, sound, seconds, size, stay on top, clock, opacity and colors">
 <img class="win start" src="start.png" srcset="start-480.png 480w, start-960.png 960w, start.png 2640w"
-     sizes="(max-aspect-ratio: 1/1) min(74vw, 44.4vh), min(36vw, 61.2vh)"
+     sizes="(max-aspect-ratio: 1/1) and (max-width: 599.98px) 88vw, (max-aspect-ratio: 1/1) 50vw, min(36vw, 61.2vh)"
      width="2640" height="1800" draggable="false" alt="timergo start window set to 21 minutes">
 
 <main>
