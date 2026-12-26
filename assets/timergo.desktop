@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=timergo
+Exec=timergo
+Icon=timergo
+Terminal=false
+Categories=Utility;
+StartupWMClass=timergo

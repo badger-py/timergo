@@ -92,6 +92,7 @@ fn arm(ctx: Context, end: SystemTime, sound: Arc<AtomicBool>) -> Arc<()> {
         let _ = notify_rust::Notification::new()
             .summary("timergo")
             .body("Time is up")
+            .icon("timergo")
             .show();
     });
     token
@@ -806,9 +807,12 @@ fn main() -> eframe::Result {
         std::env::remove_var("WAYLAND_DISPLAY");
         std::env::remove_var("WAYLAND_SOCKET");
     }
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/timergo.png"))
+        .expect("the built-in icon is a valid PNG");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("timergo")
+            .with_icon(icon)
             .with_decorations(false)
             .with_transparent(true)
             .with_inner_size([380.0, 430.0])
