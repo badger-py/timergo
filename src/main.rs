@@ -296,9 +296,7 @@ impl App {
         ui.add_space(28.0);
         let enter = ui
             .vertical_centered(|ui| {
-                ui.label(
-                    egui::RichText::new(if self.until_tab { "" } else { "Minutes" }).size(18.0),
-                );
+                ui.add_space(28.0);
                 let text = if self.until_tab {
                     &mut self.clock
                 } else {
@@ -322,16 +320,18 @@ impl App {
                             edit.rect.bottom(),
                             egui::Stroke::new(2.0_f32, fg),
                         );
-                        if self.until_tab && text.is_empty() {
+                        if text.is_empty() {
                             ui.painter().text(
                                 edit.rect.center(),
                                 Align2::CENTER_CENTER,
-                                "HH:MM",
+                                if self.until_tab { "HH:MM" } else { "15" },
                                 FontId::proportional(36.0),
                                 fg.gamma_multiply(0.4),
                             );
                         }
-                        if self.until_tab && self.h12 {
+                        if !self.until_tab {
+                            ui.label(egui::RichText::new("min").size(24.0));
+                        } else if self.h12 {
                             let pm = self.pm.unwrap_or_else(now_pm);
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 0.0;
