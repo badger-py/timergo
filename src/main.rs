@@ -1,9 +1,14 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")] // no console window
+
+#[cfg(target_os = "linux")]
+mod cosmic;
+
 use chrono::{DateTime, Local, NaiveTime, Timelike};
 use eframe::egui::ecolor::{Hsva, HsvaGamma};
 use eframe::egui::{self, Align2, Color32, Context, FontId, Id};
 use std::sync::{
     atomic::{AtomicBool, Ordering::Relaxed},
-    Arc,
+    mpsc, Arc,
 };
 use std::{
     thread,
@@ -21,6 +26,7 @@ struct Settings {
     seconds: bool,
     opacity: u8,
     auto_shrink: bool,
+    on_top: bool,
     shrunk_size: Option<egui::Vec2>, // None if the last countdown was not shrunk
 }
 
@@ -35,6 +41,7 @@ impl Default for Settings {
             seconds: true,
             opacity: 100,
             auto_shrink: true,
+            on_top: false,
             shrunk_size: None,
         }
     }
@@ -69,7 +76,9 @@ struct App {
     clock: String,
     error: &'static str,
     pointer: Option<egui::Pos2>,
-    pointer_used: f64, // when the pointer last moved or clicked
+    pointer_used: f64,                  // when the pointer last moved or clicked
+    on_top: bool,                       // what the system was last asked for
+    pinner: Option<mpsc::Sender<bool>>, // COSMIC only
 }
 
 /// Alarm runs off the UI thread, so it fires even if the window is not being redrawn.
@@ -103,11 +112,11 @@ fn now_pm() -> bool {
     Local::now().hour12().0
 }
 
-/// Spot for the main button: as far from the bottom as the titles are from the top.
-fn bottom(ui: &egui::Ui, w: f32, h: f32) -> egui::Rect {
+/// Spot for the main button, `margin` above the bottom.
+fn bottom(ui: &egui::Ui, w: f32, h: f32, margin: f32) -> egui::Rect {
     let r = ui.max_rect();
     egui::Rect::from_min_size(
-        egui::pos2(r.center().x - w / 2.0, r.bottom() - 30.0 - h),
+        egui::pos2(r.center().x - w / 2.0, r.bottom() - margin - h),
         egui::vec2(w, h),
     )
 }
@@ -220,6 +229,21 @@ impl App {
         left > 0.0
     }
 
+    fn set_on_top(&mut self, ctx: &Context, on: bool) {
+        if self.on_top == on {
+            return;
+        }
+        self.on_top = on;
+        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if on {
+            egui::WindowLevel::AlwaysOnTop
+        } else {
+            egui::WindowLevel::Normal
+        }));
+        if let Some(pinner) = &self.pinner {
+            let _ = pinner.send(on);
+        }
+    }
+
     fn toggle_pause(&mut self, ctx: &Context) {
         let Some(t) = &mut self.timer else { return };
         if let Some(left) = t.paused.take() {
@@ -273,6 +297,15 @@ impl App {
                 s.auto_shrink = false;
             }
         });
+        let tip = "Keeps a started timer above all other windows.";
+        row(ui, "Stay on top", tip, |ui| {
+            if tab(ui, "On", s.on_top) {
+                s.on_top = true;
+            }
+            if tab(ui, "Off", !s.on_top) {
+                s.on_top = false;
+            }
+        });
         row(ui, "Clock", "", |ui| {
             if tab(ui, "AM/PM", h12) {
                 s.h12 = Some(true);
@@ -308,7 +341,7 @@ impl App {
             }
         });
         let back = egui::Button::new(egui::RichText::new("Back").size(22.0));
-        if ui.put(bottom(ui, 100.0, 36.0), back).clicked() || escape {
+        if ui.put(bottom(ui, 100.0, 36.0, 10.0), back).clicked() || escape {
             self.show_settings = false;
         }
     }
@@ -399,7 +432,7 @@ impl App {
             })
             .inner;
         let button = egui::Button::new(egui::RichText::new("Start").size(24.0));
-        if ui.put(bottom(ui, 150.0, 44.0), button).clicked() || enter {
+        if ui.put(bottom(ui, 150.0, 44.0, 30.0), button).clicked() || enter {
             self.start(ui.ctx());
             if !self.error.is_empty() {
                 edit.request_focus(); // keep typing after a rejected time
@@ -821,6 +854,7 @@ impl eframe::App for App {
 
         use egui::ViewportCommand as Cmd;
         let compact = self.timer.is_some() && !self.show_settings;
+        self.set_on_top(ctx, compact && self.settings.on_top);
         let current = ctx.screen_rect().size();
         let is_small = current.x < FULL_MIN.x || current.y < FULL_MIN.y;
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
@@ -900,13 +934,20 @@ impl eframe::App for App {
 }
 
 fn main() -> eframe::Result {
-    // COSMIC reports every Wayland window as tiled, so winit refuses to resize it from code.
-    // X11 windows do not have that problem.
-    if std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d == "COSMIC")
-        && std::env::var("DISPLAY").is_ok_and(|d| !d.is_empty())
+    #[allow(unused_mut)]
+    let mut pinner = None;
+    // Prefer X11 on Linux: Wayland has no way for an app to stay on top. Also, COSMIC reports
+    // every Wayland window as tiled, so winit refuses to resize it from code.
+    #[cfg(target_os = "linux")]
     {
-        std::env::remove_var("WAYLAND_DISPLAY");
-        std::env::remove_var("WAYLAND_SOCKET");
+        let set = |name| std::env::var_os(name).filter(|v| !v.is_empty());
+        if set("XDG_CURRENT_DESKTOP").is_some_and(|d| d == "COSMIC") {
+            pinner = set("WAYLAND_DISPLAY").map(|display| cosmic::pinner(&display));
+        }
+        if set("DISPLAY").is_some() {
+            std::env::remove_var("WAYLAND_DISPLAY");
+            std::env::remove_var("WAYLAND_SOCKET");
+        }
     }
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/timergo.png"))
         .expect("the built-in icon is a valid PNG");
@@ -930,6 +971,7 @@ fn main() -> eframe::Result {
                 .unwrap_or_default();
             Ok(Box::new(App {
                 settings,
+                pinner,
                 ..Default::default()
             }))
         }),

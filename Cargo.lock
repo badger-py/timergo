@@ -3359,6 +3359,10 @@ dependencies = [
  "notify-rust",
  "rodio",
  "serde",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-scanner",
 ]
 
 [[package]]
