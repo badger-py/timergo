@@ -237,7 +237,8 @@ impl App {
         let s = &mut self.settings;
         ui.spacing_mut().item_spacing = egui::vec2(16.0, 6.0);
         ui.vertical_centered(|ui| ui.label(egui::RichText::new("Settings").size(30.0)));
-        row(ui, "Pausing", |ui| {
+        let tip = "Off removes the pause button, so you're not tempted to take a break.";
+        row(ui, "Pausing", tip, |ui| {
             if tab(ui, "On", !s.no_pause) {
                 s.no_pause = false;
             }
@@ -245,7 +246,7 @@ impl App {
                 s.no_pause = true;
             }
         });
-        row(ui, "Sound", |ui| {
+        row(ui, "Sound", "Plays a sound when the timer ends.", |ui| {
             if tab(ui, "On", s.sound) {
                 s.sound = true;
             }
@@ -253,7 +254,7 @@ impl App {
                 s.sound = false;
             }
         });
-        row(ui, "Seconds", |ui| {
+        row(ui, "Seconds", "", |ui| {
             if tab(ui, "On", s.seconds) {
                 s.seconds = true;
             }
@@ -261,7 +262,8 @@ impl App {
                 s.seconds = false;
             }
         });
-        row(ui, "Auto-shrink", |ui| {
+        let tip = "Starting a timer shrinks the window to the size you last shrank it to.";
+        row(ui, "Reuse size", tip, |ui| {
             if tab(ui, "On", s.auto_shrink) {
                 s.auto_shrink = true;
             }
@@ -269,7 +271,7 @@ impl App {
                 s.auto_shrink = false;
             }
         });
-        row(ui, "Clock", |ui| {
+        row(ui, "Clock", "", |ui| {
             if tab(ui, "AM/PM", h12) {
                 s.h12 = Some(true);
             }
@@ -277,18 +279,21 @@ impl App {
                 s.h12 = Some(false);
             }
         });
-        row(ui, "Opacity", |ui| {
+        row(ui, "Opacity", "", |ui| {
             // solid rail and handle, so the slider shows in the two-color theme
             let fg = ui.visuals().text_color();
             let w = &mut ui.visuals_mut().widgets;
             for state in [&mut w.inactive, &mut w.hovered, &mut w.active] {
                 state.bg_fill = fg;
             }
-            ui.add(egui::Slider::new(&mut s.opacity, 10..=100).show_value(false));
+            ui.vertical(|ui| {
+                ui.add_space(5.0); // level with the label
+                ui.add(egui::Slider::new(&mut s.opacity, 10..=100).show_value(false));
+            });
         });
-        row(ui, "Colors", |ui| {
+        row(ui, "Colors", "", |ui| {
             ui.spacing_mut().interact_size = egui::vec2(44.0, 26.0);
-            for color in [&mut s.bg, &mut s.fg] {
+            for (color, tip) in [(&mut s.bg, "Background color"), (&mut s.fg, "Font color")] {
                 // the picker popup needs egui's normal colors, not the two-color theme
                 let themed = ui.ctx().style().visuals.clone();
                 ui.ctx().set_visuals(egui::Visuals::dark());
@@ -297,6 +302,7 @@ impl App {
                 // outline, so a swatch in the background color stays visible
                 let line = egui::Stroke::new(1.0_f32, ui.visuals().text_color());
                 ui.painter().rect_stroke(swatch.rect, 2.0_f32, line);
+                hover_tip(swatch, tip);
             }
         });
         let back = egui::Button::new(egui::RichText::new("Back").size(22.0));
@@ -395,12 +401,28 @@ impl App {
     }
 }
 
-fn row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
-    ui.columns(2, |c| {
-        c[0].with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-            ui.label(egui::RichText::new(label).size(24.0));
+/// A settings row. `tip` shows on hover, unless it is empty.
+fn row(ui: &mut egui::Ui, label: &str, tip: &str, add: impl FnOnce(&mut egui::Ui)) {
+    let scope = ui.scope(|ui| {
+        ui.columns(2, |c| {
+            c[0].with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                ui.label(egui::RichText::new(label).size(24.0));
+            });
+            c[1].horizontal(add);
         });
-        c[1].horizontal(add);
+    });
+    if !tip.is_empty() {
+        // added after the row: egui ignores hover on what lies under a clickable widget
+        let area = scope.response;
+        let hover = ui.interact(area.rect, area.id.with("tip"), egui::Sense::hover());
+        hover_tip(hover, tip);
+    }
+}
+
+fn hover_tip(response: egui::Response, tip: &str) {
+    response.on_hover_ui(|ui| {
+        ui.set_max_width(260.0); // fits the smallest window
+        ui.label(egui::RichText::new(tip).size(16.0));
     });
 }
 
