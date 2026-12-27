@@ -27,7 +27,7 @@ struct Settings {
     opacity: u8,
     auto_shrink: bool,
     on_top: bool,
-    shrunk_size: Option<egui::Vec2>, // None if the last countdown was not shrunk
+    shrunk_size: Option<egui::Vec2>, // None if the last countdown or clock was not shrunk
 }
 
 impl Default for Settings {
@@ -53,6 +53,10 @@ const FULL_MIN: egui::Vec2 = egui::vec2(400.0, 450.0);
 /// Seconds without mouse movement before a full-screen window hides its controls.
 const IDLE: f64 = 2.0;
 
+/// Size of the AM/PM after the clock and the space before it, relative to the digits.
+const SUFFIX_SCALE: f32 = 0.35;
+const SUFFIX_GAP: f32 = 0.08;
+
 const REPO: &str = "https://github.com/badger-py/timergo";
 const LATEST: &str = "https://github.com/badger-py/timergo/releases/latest";
 
@@ -71,11 +75,12 @@ struct App {
     settings: Settings,
     sound: Arc<AtomicBool>,
     timer: Option<Timer>,
+    show_clock: bool, // the current time, instead of a timer
     show_settings: bool,
     until_tab: bool,
     h12: bool,
     compact: Option<bool>,
-    small_size: Option<egui::Vec2>, // applied once the countdown is shown
+    small_size: Option<egui::Vec2>, // applied once the countdown or clock is shown
     pm: Option<bool>,               // None follows the current time
     minutes: String,
     clock: String,
@@ -144,6 +149,63 @@ fn arm(ctx: Context, end: SystemTime, sound: Arc<AtomicBool>) -> Arc<()> {
             .show();
     });
     token
+}
+
+fn countdown_text(left: Duration, with_seconds: bool) -> String {
+    let secs = left.as_millis().div_ceil(1000);
+    let total = if with_seconds {
+        secs
+    } else {
+        secs.div_ceil(60) * 60
+    };
+    let (h, m, sec) = (total / 3600, total / 60 % 60, total % 60);
+    match (h > 0, with_seconds) {
+        (true, true) => format!("{h:02}:{m:02}:{sec:02}"),
+        (true, false) => format!("{h:02}:{m:02}"),
+        (false, true) => format!("{m:02}:{sec:02}"),
+        (false, false) => format!("{m:02}"),
+    }
+}
+
+/// The current time and, on a 12-hour clock, its AM or PM.
+fn clock_text(h12: bool, with_seconds: bool) -> (String, &'static str) {
+    let now = Local::now();
+    let format = match (h12, with_seconds) {
+        (true, true) => "%-I:%M:%S",
+        (true, false) => "%-I:%M",
+        (false, true) => "%H:%M:%S",
+        (false, false) => "%H:%M",
+    };
+    let suffix = match (h12, now.hour12().0) {
+        (false, _) => "",
+        (true, false) => "AM",
+        (true, true) => "PM",
+    };
+    (now.format(format).to_string(), suffix)
+}
+
+/// Draws centered text, with a small suffix after its bottom right corner.
+fn big_text(ui: &egui::Ui, text: String, suffix: &str, size: f32, color: Color32) {
+    let layout = |text: String, size: f32| {
+        let font = FontId::monospace((size / 2.0).floor() * 2.0);
+        ui.painter().layout_no_wrap(text, font, color)
+    };
+    let center = ui.max_rect().center();
+    let text = layout(text, size);
+    if suffix.is_empty() {
+        let pos = center - text.size() / 2.0;
+        ui.painter().galley(pos, text, color);
+        return;
+    }
+    let suffix = layout(suffix.to_owned(), size * SUFFIX_SCALE);
+    let gap = size * SUFFIX_GAP;
+    let width = text.size().x + gap + suffix.size().x;
+    let pos = center - egui::vec2(width, text.size().y) / 2.0;
+    // level the visible bottoms, as the fonts leave different space below
+    let drop = text.mesh_bounds.bottom() - suffix.mesh_bounds.bottom();
+    let suffix_pos = pos + egui::vec2(text.size().x + gap, drop);
+    ui.painter().galley(pos, text, color);
+    ui.painter().galley(suffix_pos, suffix, color);
 }
 
 fn now_pm() -> bool {
@@ -235,9 +297,24 @@ impl App {
             until: self.until_tab,
             seen_done: false,
         });
+        self.shrink();
+    }
+
+    fn start_clock(&mut self) {
+        self.error = "";
+        self.show_clock = true;
+        self.shrink();
+    }
+
+    fn shrink(&mut self) {
         if self.settings.auto_shrink {
             self.small_size = self.settings.shrunk_size;
         }
+    }
+
+    /// Whether a countdown or the clock is on, even if the settings cover it.
+    fn running(&self) -> bool {
+        self.timer.is_some() || self.show_clock
     }
 
     /// Whether to show the controls: the pointer is here and, in full screen, not idle.
@@ -326,7 +403,8 @@ impl App {
                 s.seconds = false;
             }
         });
-        let tip = "Starting a timer shrinks the window to the size you last shrank it to.";
+        let tip =
+            "Starting a timer or the clock shrinks the window to the size you last shrank it to.";
         row(ui, "Reuse size", tip, |ui| {
             if tab(ui, "On", s.auto_shrink) {
                 s.auto_shrink = true;
@@ -335,7 +413,7 @@ impl App {
                 s.auto_shrink = false;
             }
         });
-        let tip = "Keeps a started timer above all other windows.";
+        let tip = "Keeps a started timer or clock above all other windows.";
         row(ui, "Stay on top", tip, |ui| {
             if tab(ui, "On", s.on_top) {
                 s.on_top = true;
@@ -491,7 +569,10 @@ impl App {
                 (edit, enter)
             })
             .inner;
-        let button = egui::Button::new(egui::RichText::new("Start").size(24.0));
+        // the two colors swapped, to stand out from the other buttons
+        let (bg, fg) = (ui.visuals().panel_fill, ui.visuals().text_color());
+        let text = egui::RichText::new("Start").size(24.0).color(bg);
+        let button = egui::Button::new(text).fill(fg);
         if ui.put(bottom(ui, 150.0, 44.0, 30.0), button).clicked() || enter {
             self.start(ui.ctx());
             if !self.error.is_empty() {
@@ -898,13 +979,15 @@ impl eframe::App for App {
                 t.seen_done = true;
                 self.show_settings = false; // make the flashing visible
             }
+        }
+        if self.running() {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
 
         let screen = ctx.screen_rect();
-        // very small countdown window: let the numbers fill almost all of it
+        // very small window: let the numbers fill almost all of it
         let tiny = !self.show_settings
-            && self.timer.is_some()
+            && self.running()
             && (screen.width() < 260.0 || screen.height() < 150.0);
         let frame = egui::Frame::none()
             .fill(Color32::from_rgba_unmultiplied(
@@ -918,22 +1001,16 @@ impl eframe::App for App {
             if self.show_settings {
                 ui.add_space(30.0);
                 self.settings_ui(ui);
-            } else if let Some(d) = left {
-                let secs = d.as_millis().div_ceil(1000);
+            } else if self.running() {
                 let with_seconds = self.settings.seconds;
-                let total = if with_seconds {
-                    secs
-                } else {
-                    secs.div_ceil(60) * 60
+                let (text, suffix) = match left {
+                    Some(left) => (countdown_text(left, with_seconds), ""),
+                    None => clock_text(self.h12, with_seconds),
                 };
-                let (h, m, sec) = (total / 3600, total / 60 % 60, total % 60);
-                let text = match (h > 0, with_seconds) {
-                    (true, true) => format!("{h:02}:{m:02}:{sec:02}"),
-                    (true, false) => format!("{h:02}:{m:02}"),
-                    (false, true) => format!("{m:02}:{sec:02}"),
-                    (false, false) => format!("{m:02}"),
-                };
-                let width_per_size = text.len() as f32 * 0.6 + if tiny { 0.05 } else { 0.2 };
+                let mut width_per_size = text.len() as f32 * 0.6 + if tiny { 0.05 } else { 0.2 };
+                if !suffix.is_empty() {
+                    width_per_size += suffix.len() as f32 * 0.6 * SUFFIX_SCALE + SUFFIX_GAP;
+                }
                 let rect = ui.max_rect();
                 let size = (rect.width() / width_per_size)
                     .min(rect.height() * if tiny { 0.95 } else { 0.6 })
@@ -943,13 +1020,7 @@ impl eframe::App for App {
                     .unwrap_or_default()
                     .as_millis();
                 if !done || ms / 500 % 2 == 0 {
-                    ui.painter().text(
-                        rect.center(),
-                        Align2::CENTER_CENTER,
-                        text,
-                        FontId::monospace((size / 2.0).floor() * 2.0),
-                        Color32::from_rgb(fr, fg, fb),
-                    );
+                    big_text(ui, text, suffix, size, Color32::from_rgb(fr, fg, fb));
                 }
             } else {
                 self.start_ui(ui);
@@ -962,7 +1033,7 @@ impl eframe::App for App {
         }
 
         use egui::ViewportCommand as Cmd;
-        let compact = self.timer.is_some() && !self.show_settings;
+        let compact = self.running() && !self.show_settings;
         self.set_on_top(ctx, compact && self.settings.on_top);
         let current = ctx.screen_rect().size();
         let is_small = current.x < FULL_MIN.x || current.y < FULL_MIN.y;
@@ -976,7 +1047,7 @@ impl eframe::App for App {
             } else {
                 ctx.send_viewport_cmd(Cmd::MinInnerSize(FULL_MIN));
                 if is_small {
-                    self.small_size = self.timer.is_some().then_some(current);
+                    self.small_size = self.running().then_some(current);
                     ctx.send_viewport_cmd(Cmd::InnerSize(current.max(FULL_MIN)));
                 }
             }
@@ -994,7 +1065,12 @@ impl eframe::App for App {
         if self.show_settings {
             return;
         }
-        let Some(t) = &self.timer else {
+        if !self.running() {
+            corner(ctx, "bl", Align2::LEFT_BOTTOM, |ui| {
+                if ui.button("Clock").clicked() {
+                    self.start_clock();
+                }
+            });
             corner(ctx, "br", Align2::RIGHT_BOTTOM, |ui| {
                 if ui.button("Settings").clicked() {
                     self.show_settings = true;
@@ -1004,39 +1080,42 @@ impl eframe::App for App {
                 self.update.store(false, Relaxed);
             }
             return;
-        };
+        }
         if !active {
             return;
         }
 
-        let (until, end, paused) = (t.until, t.end, t.paused.is_some());
         let screen = ctx.screen_rect();
         let narrow = screen.width() < 240.0;
-        if until && screen.height() >= 120.0 {
-            corner(ctx, "top", Align2::CENTER_TOP, |ui| {
-                let format = if self.h12 { "%-I:%M %p" } else { "%H:%M" };
-                ui.label(format!(
-                    "Until {}",
-                    DateTime::<Local>::from(end).format(format)
-                ));
-            });
-        }
-        if !self.settings.no_pause && !until && !done {
-            corner(ctx, "bl", Align2::LEFT_BOTTOM, |ui| {
-                let label = match (paused, narrow) {
-                    (true, false) => "Resume",
-                    (false, false) => "Pause",
-                    (true, true) => "▶",
-                    (false, true) => "⏸",
-                };
-                if ui.button(label).clicked() {
-                    self.toggle_pause(ctx);
-                }
-            });
+        if let Some(t) = &self.timer {
+            let (until, end, paused) = (t.until, t.end, t.paused.is_some());
+            if until && screen.height() >= 120.0 {
+                corner(ctx, "top", Align2::CENTER_TOP, |ui| {
+                    let format = if self.h12 { "%-I:%M %p" } else { "%H:%M" };
+                    ui.label(format!(
+                        "Until {}",
+                        DateTime::<Local>::from(end).format(format)
+                    ));
+                });
+            }
+            if !self.settings.no_pause && !until && !done {
+                corner(ctx, "bl", Align2::LEFT_BOTTOM, |ui| {
+                    let label = match (paused, narrow) {
+                        (true, false) => "Resume",
+                        (false, false) => "Pause",
+                        (true, true) => "▶",
+                        (false, true) => "⏸",
+                    };
+                    if ui.button(label).clicked() {
+                        self.toggle_pause(ctx);
+                    }
+                });
+            }
         }
         corner(ctx, "br", Align2::RIGHT_BOTTOM, |ui| {
             if ui.button(if narrow { "⏹" } else { "Stop" }).clicked() {
                 self.timer = None;
+                self.show_clock = false;
             }
             if ui.button(if narrow { "⚙" } else { "Settings" }).clicked() {
                 self.show_settings = true;
