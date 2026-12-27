@@ -911,7 +911,7 @@ fn update_popup(ctx: &Context) -> bool {
             ui.add_space(margin * 2.0 - ui.spacing().item_spacing.y);
 
             ui.label(
-                egui::RichText::new("There's a new version of timergo. You can install it at")
+                egui::RichText::new("There's a new version of timergo. Just install it again over the current one at")
                     .size(16.0),
             );
             let address = LATEST.trim_start_matches("https://");
